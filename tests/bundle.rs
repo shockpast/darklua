@@ -14,6 +14,39 @@ const DARKLUA_BUNDLE_ONLY_READABLE_CONFIG_LUAU_MODE: &str =
 const DARKLUA_BUNDLE_ONLY_RETAIN_LINES_CONFIG: &str =
     "{ \"rules\": [], \"generator\": \"retain_lines\", \"bundle\": { \"require_mode\": \"path\" } }";
 
+#[test]
+fn bundle_glua_modules_with_each_generator() {
+    use darklua_core::generator::LuaGenerator;
+
+    for generator in ["retain_lines", "dense", "readable"] {
+        let resources = memory_resources!(
+            "src/main.lua" => "local module = require('./module') // module\nreturn module&&ready",
+            "src/module.lua" => "return first||second // module value",
+            ".darklua.json" => format!(
+                "{{ \"rules\": [], \"lua_dialect\": \"glua\", \"generator\": \"{}\", \"bundle\": {{ \"require_mode\": \"path\" }} }}",
+                generator
+            ),
+        );
+        process(
+            &resources,
+            Options::new("src/main.lua").with_output("out.lua"),
+        )
+        .unwrap()
+        .result()
+        .unwrap();
+        let output = resources.get("out.lua").unwrap();
+        let glua_parser =
+            darklua_core::Parser::default().with_dialect(darklua_core::LuaDialect::Glua);
+        let actual = glua_parser.parse(&output).unwrap();
+        let mut generator = darklua_core::generator::DenseLuaGenerator::new(usize::MAX);
+        generator.write_block(&actual);
+        let canonical = generator.into_string();
+        assert!(canonical.contains("first or second"), "{}", canonical);
+        assert!(canonical.contains("module and ready"), "{}", canonical);
+        assert!(!canonical.contains("require("), "{}", canonical);
+    }
+}
+
 fn process_main_unchanged(resources: &Resources, main_code: &'static str) {
     resources.write("src/main.lua", main_code).unwrap();
     process(

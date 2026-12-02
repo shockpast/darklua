@@ -1997,6 +1997,10 @@ impl<'a> TokenBasedLuaGenerator<'a> {
 }
 
 fn is_single_line_comment(content: &str) -> bool {
+    if content.starts_with("/*") {
+        return false;
+    }
+
     let is_multiline_comment = content.starts_with("--[") && {
         if let Some((closing_bracket_index, _)) =
             content.chars().skip(3).enumerate().find(|(_, c)| *c == '[')

@@ -10,6 +10,54 @@ const ANY_CODE: &str = "do end return true";
 const ANY_CODE_DEFAULT_PROCESS: &str = "return true";
 
 #[test]
+fn process_glua_with_each_generator() {
+    for generator in ["retain_lines", "dense", "readable"] {
+        let resources = memory_resources!(
+            "src/test.lua" => "while active do if !ready then continue end run(a&&b||c) end // end",
+            ".darklua.json" => format!(
+                "{{ \"rules\": [], \"lua_dialect\": \"glua\", \"generator\": \"{}\" }}",
+                generator
+            ),
+        );
+        process(&resources, Options::new("src").with_output("out"))
+            .unwrap()
+            .result()
+            .unwrap();
+        let output = resources.get("out/test.lua").unwrap();
+        let actual = darklua_core::Parser::default()
+            .with_dialect(darklua_core::LuaDialect::Glua)
+            .parse(&output)
+            .unwrap();
+        let expected = darklua_core::Parser::default()
+            .parse("while active do if not ready then continue end run(a and b or c) end")
+            .unwrap();
+        assert_eq!(actual, expected);
+    }
+}
+
+#[test]
+fn process_glua_rules_with_retained_comments() {
+    let resources = memory_resources!(
+        "src/test.lua" => "local value=a&&b // comment\nreturn value!=false",
+        ".darklua.json" => "{ \"rules\": [\"remove_comments\", \"remove_spaces\"], \"lua_dialect\": \"glua\" }",
+    );
+    process(&resources, Options::new("src").with_output("out"))
+        .unwrap()
+        .result()
+        .unwrap();
+    let output = resources.get("out/test.lua").unwrap();
+    assert!(!output.contains("//"));
+    let actual = darklua_core::Parser::default()
+        .with_dialect(darklua_core::LuaDialect::Glua)
+        .parse(&output)
+        .unwrap();
+    let expected = darklua_core::Parser::default()
+        .parse("local value=a and b return value~=false")
+        .unwrap();
+    assert_eq!(actual, expected);
+}
+
+#[test]
 fn apply_default_config_in_place() {
     let resources = memory_resources!(
         "src/test.lua" => ANY_CODE,

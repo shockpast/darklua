@@ -2,23 +2,46 @@ use std::fmt;
 
 use full_moon::{ast::Ast, LuaVersion};
 
+mod glua;
+pub(crate) use glua::SourceMap;
+
+/// The source language accepted by the parser.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LuaDialect {
+    /// Lua and Luau, including `//` integer division.
+    #[default]
+    Luau,
+    /// Garry's Mod Lua, where `//` starts a line comment.
+    Glua,
+}
+
 use crate::{
     ast_converter::{AstConverter, ConvertError},
     nodes::*,
     utils::Timer,
 };
 
-/// A parser for Luau code that converts it into an abstract syntax tree.
+/// A parser for Lua, Luau and Garry's Mod Lua code.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Parser {
     hold_token_data: bool,
+    dialect: LuaDialect,
 }
 
 impl Parser {
     /// Parses Lua code into a [`Block`].
     pub fn parse(&self, code: &str) -> Result<Block, ParserError> {
         let full_moon_parse_timer = Timer::now();
-        let parse_result = full_moon::parse_fallible(code, LuaVersion::luau()).into_result();
+        let normalized = match self.dialect {
+            LuaDialect::Luau => None,
+            LuaDialect::Glua => Some(glua::normalize(code, self.hold_token_data)),
+        };
+        let source = normalized
+            .as_ref()
+            .map_or(code, |source| source.code.as_ref());
+        let source_map = normalized.as_ref().map(|source| &source.source_map);
+        let parse_result = full_moon::parse_fallible(source, LuaVersion::luau()).into_result();
         log::trace!(
             "full-moon parsing done in {}",
             full_moon_parse_timer.duration_label()
@@ -26,13 +49,21 @@ impl Parser {
         parse_result.map_err(ParserError::parsing).and_then(|ast| {
             log::trace!("start converting full-moon AST");
             let conversion_timer = Timer::now();
-            let block = self.convert_ast(ast).map_err(ParserError::converting);
+            let block = self
+                .convert_ast(ast, source_map)
+                .map_err(ParserError::converting);
             log::trace!(
                 " ⨽ completed AST conversion in {}",
                 conversion_timer.duration_label()
             );
             block
         })
+    }
+
+    /// Selects the source dialect independently of output formatting.
+    pub fn with_dialect(mut self, dialect: LuaDialect) -> Self {
+        self.dialect = dialect;
+        self
     }
 
     /// Configures the parser to preserve token data (line numbers, whitespace and comments).
@@ -46,8 +77,10 @@ impl Parser {
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all))]
-    fn convert_ast(&self, ast: Ast) -> Result<Block, ConvertError> {
-        AstConverter::new(self.hold_token_data).convert(&ast)
+    fn convert_ast(&self, ast: Ast, source_map: Option<&SourceMap>) -> Result<Block, ConvertError> {
+        AstConverter::new(self.hold_token_data)
+            .with_source_map(source_map)
+            .convert(&ast)
     }
 }
 

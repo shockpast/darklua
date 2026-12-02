@@ -15,7 +15,7 @@ use crate::{
         get_default_rules, Rule,
     },
     utils::{deserialize_one_or_many, deserialize_vec_of_pairs, FilterPattern},
-    DarkluaError, Parser,
+    DarkluaError, LuaDialect, Parser,
 };
 
 const DEFAULT_COLUMN_SPAN: usize = 80;
@@ -32,6 +32,8 @@ pub struct Configuration {
     rules: Vec<Box<dyn Rule>>,
     #[serde(default, deserialize_with = "crate::utils::string_or_struct")]
     generator: GeneratorParameters,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lua_dialect: Option<LuaDialect>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bundle: Option<BundleConfiguration>,
     #[serde(default, skip)]
@@ -60,6 +62,7 @@ impl Configuration {
         Self {
             rules: Vec::new(),
             generator: GeneratorParameters::default(),
+            lua_dialect: None,
             bundle: None,
             location: None,
             apply_to_files: Vec::new(),
@@ -67,6 +70,13 @@ impl Configuration {
             loaders: Default::default(),
             lua_extension: None,
         }
+    }
+
+    /// Selects the source dialect independently of the generator.
+    #[inline]
+    pub fn with_lua_dialect(mut self, dialect: LuaDialect) -> Self {
+        self.lua_dialect = Some(dialect);
+        self
     }
 
     /// Sets the generator parameters for this configuration.
@@ -165,7 +175,9 @@ impl Configuration {
 
     #[inline]
     pub(crate) fn build_parser(&self) -> Parser {
-        self.generator.build_parser()
+        self.generator
+            .build_parser()
+            .with_dialect(self.lua_dialect.unwrap_or_default())
     }
 
     #[inline]
@@ -227,6 +239,7 @@ impl Default for Configuration {
         Self {
             rules: get_default_rules(),
             generator: Default::default(),
+            lua_dialect: None,
             bundle: None,
             location: None,
             apply_to_files: Vec::new(),
@@ -242,6 +255,7 @@ impl std::fmt::Debug for Configuration {
         f.debug_struct("Config")
             .field("location", &self.location)
             .field("generator", &self.generator)
+            .field("lua_dialect", &self.lua_dialect)
             .field("apply_to_files", &self.apply_to_files)
             .field("skip_files", &self.skip_files)
             .field("loaders", &self.loaders)
@@ -450,6 +464,45 @@ impl BundleConfiguration {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn glua_dialect_is_independent_of_generator() {
+        for generator in ["retain_lines", "dense", "readable"] {
+            let config: Configuration = json5::from_str(&format!(
+                "{{ rules: [], lua_dialect: 'glua', generator: '{}' }}",
+                generator
+            ))
+            .unwrap();
+            let code = "return a&&b||!c // not integer division";
+            let block = config.build_parser().parse(code).unwrap();
+            let output = config.generate_lua(&block, code);
+            let actual = Parser::default()
+                .with_dialect(LuaDialect::Glua)
+                .parse(&output)
+                .unwrap();
+            let expected = Parser::default().parse("return a and b or not c").unwrap();
+            pretty_assertions::assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
+    fn default_dialect_keeps_luau_integer_division() {
+        let config = Configuration::empty();
+        let code = "return 10 // 3";
+        let block = config.build_parser().parse(code).unwrap();
+        pretty_assertions::assert_eq!(config.generate_lua(&block, code), code);
+    }
+
+    #[test]
+    fn serialize_glua_dialect() {
+        let config = Configuration::empty().with_lua_dialect(LuaDialect::Glua);
+        let serialized = serde_json::to_value(&config).unwrap();
+        assert_eq!(serialized["lua_dialect"], "glua");
+        let restored: Configuration = serde_json::from_value(serialized).unwrap();
+        let code = "return a&&b // comment";
+        let block = restored.build_parser().parse(code).unwrap();
+        pretty_assertions::assert_eq!(restored.generate_lua(&block, code), code);
+    }
 
     mod generator_parameters {
         use super::*;

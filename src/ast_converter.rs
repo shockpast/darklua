@@ -6,11 +6,12 @@ use full_moon::{
     tokenizer::{self, InterpolatedStringKind, Symbol, TokenType},
 };
 
-use crate::nodes::*;
+use crate::{nodes::*, parser::SourceMap};
 
 #[derive(Debug, Default)]
 pub(crate) struct AstConverter<'a> {
     hold_token_data: bool,
+    source_map: Option<&'a SourceMap>,
     work_stack: Vec<ConvertWork<'a>>,
     blocks: Vec<Block>,
     statements: Vec<Statement>,
@@ -33,6 +34,16 @@ impl<'a> AstConverter<'a> {
             hold_token_data,
             ..Default::default()
         }
+    }
+
+    pub(crate) fn with_source_map(mut self, source_map: Option<&'a SourceMap>) -> Self {
+        self.source_map = source_map;
+        self
+    }
+
+    fn original_offset(&self, offset: usize) -> usize {
+        self.source_map
+            .map_or(offset, |source_map| source_map.original_offset(offset))
     }
 
     #[inline]
@@ -2532,13 +2543,15 @@ impl<'a> AstConverter<'a> {
                 token: token.to_string(),
             })?;
         Ok((
-            start.bytes(),
-            token
-                .end_position()
-                .ok_or_else(|| ConvertError::TokenPositionNotFound {
-                    token: token.to_string(),
-                })?
-                .bytes(),
+            self.original_offset(start.bytes()),
+            self.original_offset(
+                token
+                    .end_position()
+                    .ok_or_else(|| ConvertError::TokenPositionNotFound {
+                        token: token.to_string(),
+                    })?
+                    .bytes(),
+            ),
             start.line(),
         ))
     }
@@ -2553,7 +2566,10 @@ impl<'a> AstConverter<'a> {
                 .ok_or_else(|| ConvertError::TokenPositionNotFound {
                     token: token.to_string(),
                 })?;
-        Ok((end_position.bytes(), end_position.line()))
+        Ok((
+            self.original_offset(end_position.bytes()),
+            end_position.line(),
+        ))
     }
 
     #[cfg_attr(feature = "tracing", tracing::instrument(level = "trace", skip_all))]
@@ -2583,8 +2599,8 @@ impl<'a> AstConverter<'a> {
             _ => return Err(ConvertError::UnexpectedTrivia(token.token_kind())),
         }
         .at(
-            token.start_position().bytes(),
-            token.end_position().bytes(),
+            self.original_offset(token.start_position().bytes()),
+            self.original_offset(token.end_position().bytes()),
             token.start_position().line(),
         );
         Ok(trivia)

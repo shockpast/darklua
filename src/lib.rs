@@ -66,4 +66,4 @@ pub use frontend::{
     convert_data, process, BundleConfiguration, Configuration, DarkluaError, GeneratorParameters,
     Options, Resources, WorkerTree,
 };
-pub use parser::{Parser, ParserError};
+pub use parser::{LuaDialect, Parser, ParserError};
